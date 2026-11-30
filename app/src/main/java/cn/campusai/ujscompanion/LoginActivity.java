@@ -1,6 +1,7 @@
 package cn.campusai.ujscompanion;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
@@ -8,9 +9,11 @@ import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
+import android.text.InputType;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
@@ -20,6 +23,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -36,7 +40,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** The school owns the login form. This activity never reads or fills credentials. */
+/** School-owned login, with optional locally encrypted credentials and user-controlled reading. */
 public final class LoginActivity extends Activity {
     private final List<WebView> windows = new ArrayList<>();
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -44,7 +48,7 @@ public final class LoginActivity extends Activity {
     private TextView status;
     private ProgressBar progress;
     private String script;
-    private int phase; // 0: login; 1: timetable; 2: exams.
+    private int phase; // 0: manual browsing; 1/2: explicitly requested timetable/exams reading.
     private int automaticAttempts;
     private boolean accepting, destroyed;
     private Button readButton;
@@ -52,6 +56,7 @@ public final class LoginActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(Color.rgb(230, 248, 239));
         getWindow().setNavigationBarColor(Color.WHITE);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
@@ -72,11 +77,16 @@ public final class LoginActivity extends Activity {
         Button back = new Button(this);
         back.setText("返回");
         back.setOnClickListener(view -> finish());
-        toolbar.addView(back, new LinearLayout.LayoutParams(dp(76), dp(48)));
+        toolbar.addView(back, new LinearLayout.LayoutParams(dp(64), dp(48)));
         TextView title = new TextView(this);
         title.setText("学校登录"); title.setTextSize(18); title.setTextColor(ink);
         title.setPadding(dp(12), 0, 0, 0);
         toolbar.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
+        Button accountButton = new Button(this);
+        accountButton.setText("账号");
+        accountButton.setContentDescription("记住或清除学校账号密码");
+        accountButton.setOnClickListener(view -> showSavedLogin());
+        toolbar.addView(accountButton, new LinearLayout.LayoutParams(dp(64), dp(48)));
         readButton = new Button(this);
         readButton.setText("读取");
         readButton.setOnClickListener(view -> {
@@ -86,12 +96,12 @@ public final class LoginActivity extends Activity {
             showStatus("正在读取" + SchoolConfig.label(phase == 2 ? SchoolConfig.EXAMS : SchoolConfig.TIMETABLE) + "…");
             active().loadUrl(SchoolConfig.page(phase == 2 ? SchoolConfig.EXAMS : SchoolConfig.TIMETABLE));
         });
-        toolbar.addView(readButton, new LinearLayout.LayoutParams(dp(76), dp(48)));
+        toolbar.addView(readButton, new LinearLayout.LayoutParams(dp(64), dp(48)));
         layout.addView(toolbar);
         status = new TextView(this);
         status.setTextColor(ink); status.setTextSize(14);
         status.setPadding(dp(18), dp(12), dp(18), dp(12));
-        status.setText("请在学校网页中输入账号、密码和验证码。登录完成后会自动读取课表及考试安排。");
+        status.setText("请在学校网页中登录，登录后可自行浏览门户。点“账号”可记住密码；需要获取课表和考试时，再点“读取”。");
         layout.addView(status);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
@@ -150,10 +160,15 @@ public final class LoginActivity extends Activity {
             }
             @Override public void onPageFinished(WebView current, String url) {
                 if (destroyed || current != active() || accepting) return;
+                fillSavedLogin(current, false);
                 Uri address = Uri.parse(url);
                 String path = address.getPath() == null ? "" : address.getPath();
                 if (isLogin(path)) automaticAttempts = 0;
                 if (SchoolConfig.ORIGIN.equals(address.getScheme() + "://" + address.getHost()) && !isLogin(path)) {
+                    if (phase == 0) {
+                        showStatus("可自行浏览学校门户和教务系统。手动打开课表或考试后会保存数据；点“读取”可连续获取两项。");
+                        return;
+                    }
                     String kind = phase == 2 ? SchoolConfig.EXAMS : SchoolConfig.TIMETABLE;
                     if (!path.equals(Uri.parse(SchoolConfig.page(kind)).getPath())) {
                         if (++automaticAttempts > 3) { showStatus("学校页面未进入查询结果。请完成登录后点击右上角“读取”。"); return; }
@@ -200,7 +215,7 @@ public final class LoginActivity extends Activity {
             Uri source = Uri.parse(sourceView.getUrl());
             if (!"https".equals(source.getScheme()) || !"webvpn.ujs.edu.cn".equals(source.getHost()) || !Uri.parse(SchoolConfig.page(kind)).getPath().equals(source.getPath())) return;
             if (phase == 2 && !SchoolConfig.EXAMS.equals(kind)) return;
-            if (phase != 2 && SchoolConfig.EXAMS.equals(kind)) return;
+            if (phase == 1 && SchoolConfig.EXAMS.equals(kind)) return;
         } catch (Exception ignored) { return; }
         accepting = true;
         readButton.setEnabled(false);
@@ -214,6 +229,12 @@ public final class LoginActivity extends Activity {
                     if (destroyed || isFinishing()) return;
                     accepting = false;
                     readButton.setEnabled(true);
+                    if (phase == 0) {
+                        SyncScheduler.schedule(getApplicationContext());
+                        setResult(RESULT_OK);
+                        showStatus(SchoolConfig.label(kind) + "已保存，可继续浏览其他页面或点“返回”查看。");
+                        return;
+                    }
                     if (SchoolConfig.TIMETABLE.equals(kind)) {
                         phase = 2;
                         showStatus("课表已保存，正在读取考试安排…");
@@ -236,6 +257,74 @@ public final class LoginActivity extends Activity {
                 });
             }
         });
+    }
+
+    private void showSavedLogin() {
+        AppStore store = new AppStore(this);
+        JSONObject saved;
+        try { saved = store.savedLogin(); }
+        catch (IllegalStateException error) { showStatus("无法读取已保存的账号密码，请先在应用设置中清除本机数据后重试。"); return; }
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(24), dp(8), dp(24), 0);
+        EditText username = new EditText(this);
+        username.setHint("一卡通号 / 账号");
+        username.setSingleLine(true);
+        username.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        username.setSaveEnabled(false);
+        EditText password = new EditText(this);
+        password.setHint("学校密码");
+        password.setSingleLine(true);
+        password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setSaveEnabled(false);
+        fields.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        if (saved != null) {
+            username.setText(saved.optString("username"));
+            password.setText(saved.optString("password"));
+        }
+        fields.addView(username);
+        fields.addView(password);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("记住账号密码")
+                .setMessage("保存后仅加密存放在本机，下次打开学校统一认证页时填入。验证码及登录按钮仍需你操作。")
+                .setView(fields).setNegativeButton("取消", null)
+                .setNeutralButton("清除记忆", null)
+                .setPositiveButton("保存并填入", null).create();
+        dialog.setOnShowListener(ignored -> {
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                try {
+                    store.saveLogin(username.getText().toString(), password.getText().toString());
+                    dialog.dismiss();
+                    showStatus("账号密码已加密保存在本机；进入学校统一认证页时会填入。");
+                    fillSavedLogin(active(), true);
+                } catch (IllegalArgumentException error) { password.setError(error.getMessage()); }
+                catch (IllegalStateException error) { password.setError("账号密码加密保存失败，请重试。"); }
+            });
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
+                try {
+                    store.clearSavedLogin();
+                    dialog.dismiss();
+                    showStatus("已清除本机记住的账号密码。");
+                } catch (IllegalStateException error) { password.setError("清除账号密码失败，请重试。"); }
+            });
+        });
+        dialog.setOnDismissListener(ignored -> { username.setText(""); password.setText(""); });
+        dialog.show();
+    }
+
+    private void fillSavedLogin(WebView view, boolean overwrite) {
+        if (view == null || destroyed || !LoginAutofill.supports(view.getUrl())) return;
+        try {
+            JSONObject saved = new AppStore(this).savedLogin();
+            if (saved == null) return;
+            String url = view.getUrl();
+            view.evaluateJavascript(LoginAutofill.script(this, saved.optString("username"), saved.optString("password"), overwrite), result -> {
+                if (destroyed || view != active() || !url.equals(view.getUrl())) return;
+                if ("\"filled\"".equals(result)) showStatus("已填入记住的账号密码，请完成学校验证并点击网页中的登录按钮。");
+                else if (overwrite && "\"unavailable\"".equals(result)) showStatus("账号密码已保存。请切换到学校的账号登录页后重试，或手动输入。");
+            });
+        } catch (Exception error) { showStatus("无法填入已保存的账号密码，请手动输入，或点“账号”重新保存。"); }
     }
 
     private boolean allowNavigation(Uri uri) {

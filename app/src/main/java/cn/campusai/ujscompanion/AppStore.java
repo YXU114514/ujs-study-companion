@@ -156,6 +156,61 @@ public final class AppStore {
         return value == null ? 0 : value.optLong("updatedAt", 0);
     }
 
+    /** Only the explicit remember-account UI uses this; background sync uses session cookies. */
+    public JSONObject savedLogin() {
+        synchronized (LOCK) {
+            JSONObject root = readCredentials();
+            if (!root.has("savedLogin")) return null;
+            JSONObject login = root.optJSONObject("savedLogin");
+            if (login == null) throw new IllegalStateException("已保存的账号密码格式无效，请清除后重新保存");
+            Object username = login.opt("username"), password = login.opt("password");
+            if (!(username instanceof String) || !(password instanceof String)) {
+                throw new IllegalStateException("已保存的账号密码格式无效，请清除后重新保存");
+            }
+            try { validateLogin((String) username, (String) password); }
+            catch (IllegalArgumentException invalid) {
+                throw new IllegalStateException("已保存的账号密码格式无效，请清除后重新保存", invalid);
+            }
+            return copy(login);
+        }
+    }
+
+    public void saveLogin(String username, String password) {
+        String account = username == null ? "" : username.trim();
+        validateLogin(account, password);
+        synchronized (LOCK) {
+            JSONObject root = readCredentials();
+            JSONObject login = new JSONObject();
+            put(login, "username", account);
+            put(login, "password", password);
+            put(root, "savedLogin", login);
+            writeCredentials(root);
+        }
+    }
+
+    /** Leaves school sessions, query templates, and cached schedules intact. */
+    public void clearSavedLogin() {
+        synchronized (LOCK) {
+            JSONObject root = readCredentials();
+            if (!root.has("savedLogin")) return;
+            root.remove("savedLogin");
+            writeCredentials(root);
+        }
+    }
+
+    private static void validateLogin(String username, String password) {
+        if (username == null || username.trim().isEmpty() || username.length() > 256) {
+            throw new IllegalArgumentException("请输入有效的学校账号（最多 256 个字符）");
+        }
+        if (password == null || password.isEmpty() || password.length() > 1024) {
+            throw new IllegalArgumentException("请输入密码（最多 1024 个字符）");
+        }
+        if (username.indexOf('\r') >= 0 || username.indexOf('\n') >= 0
+                || password.indexOf('\r') >= 0 || password.indexOf('\n') >= 0) {
+            throw new IllegalArgumentException("账号和密码不能包含换行，请检查输入");
+        }
+    }
+
     public JSONObject template(String kind) {
         requireKind(kind);
         synchronized (LOCK) { return section(readCredentials(), "templates").optJSONObject(kind); }

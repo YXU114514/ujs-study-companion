@@ -41,9 +41,10 @@ public final class SyncScheduler {
 
     public static void schedule(Context context) {
         WorkManager work = WorkManager.getInstance(context.getApplicationContext());
-        work.enqueueUniquePeriodicWork(TIMETABLE_WORK, ExistingPeriodicWorkPolicy.KEEP,
+        AppStore store = new AppStore(context);
+        if (store.data(SchoolConfig.TIMETABLE) != null) work.enqueueUniquePeriodicWork(TIMETABLE_WORK, ExistingPeriodicWorkPolicy.KEEP,
                 periodic(SchoolConfig.TIMETABLE, 12));
-        work.enqueueUniquePeriodicWork(EXAMS_WORK, ExistingPeriodicWorkPolicy.KEEP,
+        if (store.data(SchoolConfig.EXAMS) != null) work.enqueueUniquePeriodicWork(EXAMS_WORK, ExistingPeriodicWorkPolicy.KEEP,
                 periodic(SchoolConfig.EXAMS, 3));
     }
 
