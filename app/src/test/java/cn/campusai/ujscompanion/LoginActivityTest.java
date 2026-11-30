@@ -100,6 +100,26 @@ public class LoginActivityTest {
         assertEquals(1, (int) ReflectionHelpers.getField(activity, "phase"));
     }
 
+    @Test public void repeatedAcademicLoginReturnsToPortalAndStopsGuidedReading() {
+        finishPage(SchoolConfig.ORIGIN + "/");
+        ((Button) ReflectionHelpers.getField(activity, "readButton")).performClick();
+        String login = SchoolConfig.PROXY + "/xtgl/login_slogin.html";
+        browser.loadUrl(login);
+        // Simulate positive DOM probes from two successive document loads.
+        ReflectionHelpers.callInstanceMethod(activity, "recoverAcademicLogin", from(WebView.class, browser));
+        assertEquals(login, shadowOf(browser).getLastLoadedUrl());
+        assertEquals(1, (int) ReflectionHelpers.getField(activity, "phase"));
+        ReflectionHelpers.callInstanceMethod(activity, "recoverAcademicLogin", from(WebView.class, browser));
+        assertEquals(SchoolConfig.ORIGIN + "/", shadowOf(browser).getLastLoadedUrl());
+        finishPage(SchoolConfig.ORIGIN + "/");
+        assertEquals(SchoolConfig.ORIGIN + "/", shadowOf(browser).getLastLoadedUrl());
+        assertEquals(0, (int) ReflectionHelpers.getField(activity, "phase"));
+        browser.loadUrl(login);
+        ReflectionHelpers.callInstanceMethod(activity, "recoverAcademicLogin", from(WebView.class, browser));
+        assertEquals("No redirect loop if the website keeps returning the login page",
+                login, shadowOf(browser).getLastLoadedUrl());
+    }
+
     @Test public void manualExamPageCanBeSavedBeforeTimetableWithoutLeavingPage() throws Exception {
         assertManualCaptureStaysOnPage(SchoolConfig.EXAMS);
     }
@@ -109,6 +129,7 @@ public class LoginActivityTest {
     }
 
     @Test public void explicitlyRequestedReadingContinuesFromTimetableToExams() throws Exception {
+        finishPage(SchoolConfig.ORIGIN + "/");
         ((Button) ReflectionHelpers.getField(activity, "readButton")).performClick();
         sendCapture(SchoolConfig.TIMETABLE);
         completeSave();
@@ -129,6 +150,13 @@ public class LoginActivityTest {
         Intent destination = shadowOf(activity).getNextStartedActivity();
         assertNotNull(destination);
         assertEquals(MainActivity.class.getName(), destination.getComponent().getClassName());
+    }
+
+    @Test public void readButtonWhileStillAtLoginLeavesAuthenticationInPlace() {
+        finishPage(SchoolConfig.LOGIN_URL);
+        ((Button) ReflectionHelpers.getField(activity, "readButton")).performClick();
+        assertEquals(SchoolConfig.LOGIN_URL, shadowOf(browser).getLastLoadedUrl());
+        assertEquals(0, (int) ReflectionHelpers.getField(activity, "phase"));
     }
 
     private void assertManualCaptureStaysOnPage(String kind) throws Exception {

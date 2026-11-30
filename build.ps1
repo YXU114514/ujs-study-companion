@@ -29,7 +29,7 @@ $apk = Join-Path $PSScriptRoot 'app\build\outputs\apk\debug\app-debug.apk'
 if ((Test-Path -LiteralPath $apk) -and ($Tasks -contains 'assembleDebug' -or $Tasks -contains ':app:assembleDebug')) {
     $outputDir = Join-Path $PSScriptRoot 'artifacts'
     New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
-    $destination = Join-Path $outputDir 'UJS-Companion-2.0.2-debug.apk'
+    $destination = Join-Path $outputDir 'UJS-Companion-2.0.3-debug.apk'
     Copy-Item -LiteralPath $apk -Destination $destination -Force
     Write-Output "APK: $destination"
     Get-FileHash -LiteralPath $destination -Algorithm SHA256 | Format-List

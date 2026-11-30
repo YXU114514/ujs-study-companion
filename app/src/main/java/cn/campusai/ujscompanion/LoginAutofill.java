@@ -8,7 +8,7 @@ import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
-/** Fills only the observed school CAS password form; never submits it. */
+/** The school's desktop and mobile password forms share this WebVPN CAS endpoint. */
 public final class LoginAutofill {
     private static final String LOGIN_PATH = "/https/77726476706e69737468656265737421e0f6528f69256243300d8db9d6562d/cas/login";
     private LoginAutofill() {}

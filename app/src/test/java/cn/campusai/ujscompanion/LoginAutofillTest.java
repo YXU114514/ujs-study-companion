@@ -16,6 +16,7 @@ public class LoginAutofillTest {
     @Test public void unrelatedOrAmbiguousAddressesNeverReceiveCredentials() {
         for (String url : new String[]{null, "", "invalid address", SchoolConfig.LOGIN_URL,
                 SchoolConfig.page(SchoolConfig.TIMETABLE), PAGE.replace("https:", "http:"),
+                "https://pass.ujs.edu.cn/cas/login?service=synthetic", SchoolConfig.ORIGIN + "/cas/login",
                 PAGE.replace("webvpn.ujs.edu.cn", "webvpn.ujs.edu.cn.example.com"),
                 PAGE.replace("webvpn.ujs.edu.cn", "sso.ujs.edu.cn"),
                 PAGE.replace("https://", "https://user@"),

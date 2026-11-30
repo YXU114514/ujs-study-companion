@@ -18,8 +18,8 @@ $privateDir = Join-Path $PSScriptRoot '.signing'
 $keyFile = Join-Path $privateDir 'ujs-companion.p12'
 $credentialsFile = Join-Path $privateDir 'signing.json'
 $outputDir = Join-Path $PSScriptRoot 'artifacts'
-$apk = Join-Path $outputDir '江大学伴-2.0.2.apk'
-$toolApk = Join-Path $outputDir 'UJS-Companion-2.0.2-release.apk'
+$apk = Join-Path $outputDir '江大学伴-2.0.3.apk'
+$toolApk = Join-Path $outputDir 'UJS-Companion-2.0.3-release.apk'
 foreach ($file in @($keytool, $signer, $aapt, $unsigned)) {
     if (-not (Test-Path -LiteralPath $file)) { throw "Missing release build file: $file" }
 }

@@ -51,6 +51,9 @@ public final class LoginActivity extends Activity {
     private int phase; // 0: manual browsing; 1/2: explicitly requested timetable/exams reading.
     private int automaticAttempts;
     private boolean accepting, destroyed;
+    private final AcademicLoginRecovery academicRecovery = new AcademicLoginRecovery();
+    private long documentGeneration, fillRequest;
+    private boolean returnedToPortal;
     private Button readButton;
     private final int ink = Color.rgb(30, 60, 53);
 
@@ -91,6 +94,13 @@ public final class LoginActivity extends Activity {
         readButton.setText("读取");
         readButton.setOnClickListener(view -> {
             if (accepting || active() == null) return;
+            String url = active().getUrl();
+            if (url == null || SchoolConfig.LOGIN_URL.equals(url) || LoginAutofill.supports(url)) {
+                showStatus("请先在学校网页完成登录，进入门户后再点“读取”。");
+                return;
+            }
+            resetAcademicRecovery();
+            documentGeneration++;
             automaticAttempts = 0;
             if (phase == 0) phase = 1;
             showStatus("正在读取" + SchoolConfig.label(phase == 2 ? SchoolConfig.EXAMS : SchoolConfig.TIMETABLE) + "…");
@@ -153,30 +163,27 @@ public final class LoginActivity extends Activity {
         WebViewCompat.addDocumentStartJavaScript(view, script, Collections.singleton(SchoolConfig.ORIGIN));
         view.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView current, WebResourceRequest request) {
+                if (current == active() && request.isForMainFrame() && request.hasGesture()
+                        && !AcademicLoginRecovery.isAcademicLoginUrl(current.getUrl())
+                        && AcademicLoginRecovery.isAcademicLoginUrl(request.getUrl().toString())) resetAcademicRecovery();
                 return !allowNavigation(request.getUrl());
             }
             @Override public boolean shouldOverrideUrlLoading(WebView current, String url) {
                 return !allowNavigation(Uri.parse(url));
             }
+            @Override public void onPageStarted(WebView current, String url, android.graphics.Bitmap favicon) {
+                if (current == active()) documentGeneration++;
+            }
             @Override public void onPageFinished(WebView current, String url) {
-                if (destroyed || current != active() || accepting) return;
-                fillSavedLogin(current, false);
-                Uri address = Uri.parse(url);
-                String path = address.getPath() == null ? "" : address.getPath();
-                if (isLogin(path)) automaticAttempts = 0;
-                if (SchoolConfig.ORIGIN.equals(address.getScheme() + "://" + address.getHost()) && !isLogin(path)) {
-                    if (phase == 0) {
-                        showStatus("可自行浏览学校门户和教务系统。手动打开课表或考试后会保存数据；点“读取”可连续获取两项。");
-                        return;
-                    }
-                    String kind = phase == 2 ? SchoolConfig.EXAMS : SchoolConfig.TIMETABLE;
-                    if (!path.equals(Uri.parse(SchoolConfig.page(kind)).getPath())) {
-                        if (++automaticAttempts > 3) { showStatus("学校页面未进入查询结果。请完成登录后点击右上角“读取”。"); return; }
-                        phase = phase == 2 ? 2 : 1;
-                        showStatus("已进入学校门户，正在读取" + SchoolConfig.label(kind) + "…");
-                        current.loadUrl(SchoolConfig.page(kind));
-                    } else showStatus("正在等待" + SchoolConfig.label(kind) + "加载。若未自动继续，可点右上角“读取”。");
-                }
+                long generation = documentGeneration;
+                if (!isCurrentDocument(current, url, generation) || accepting) return;
+                if (AcademicLoginRecovery.isAcademicLoginUrl(url)) {
+                    current.evaluateJavascript(AcademicLoginRecovery.probeScript(), result -> {
+                        if (!isCurrentDocument(current, url, generation) || accepting) return;
+                        if ("true".equals(result)) recoverAcademicLogin(current);
+                        else showStatus("当前是教务登录页，可继续手动操作。");
+                    });
+                } else onSchoolPageReady(current, url);
             }
             @Override public void onReceivedSslError(WebView current, SslErrorHandler handler, SslError error) {
                 handler.cancel();
@@ -201,6 +208,53 @@ public final class LoginActivity extends Activity {
         windows.add(view);
         browserArea.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         return view;
+    }
+
+    private void resetAcademicRecovery() {
+        academicRecovery.reset();
+        returnedToPortal = false;
+    }
+
+    private boolean isCurrentDocument(WebView view, String url, long generation) {
+        return !destroyed && !isFinishing() && view == active() && url != null
+                && url.equals(view.getUrl()) && generation == documentGeneration;
+    }
+
+    private void recoverAcademicLogin(WebView current) {
+        documentGeneration++;
+        if (academicRecovery.takeReload()) {
+            showStatus("教务系统显示了独立登录页，正在刷新一次…");
+            current.reload();
+            return;
+        }
+        phase = 0;
+        if (!returnedToPortal) {
+            returnedToPortal = true;
+            showStatus("刷新后教务系统仍要求登录，正在返回学校门户。");
+            current.loadUrl(SchoolConfig.ORIGIN + "/");
+        } else showStatus("教务系统仍要求登录，请从学校门户重新进入。");
+    }
+
+    private void onSchoolPageReady(WebView current, String url) {
+        if (LoginAutofill.supports(url)) {
+            fillSavedLogin(current, false);
+            return;
+        }
+        Uri address = Uri.parse(url);
+        String path = address.getPath() == null ? "" : address.getPath();
+        if (isLogin(path) || !SchoolConfig.ORIGIN.equals(address.getScheme() + "://" + address.getHost())) return;
+        if (phase == 0) {
+            showStatus(returnedToPortal ? "请从学校门户选择教务系统，再打开个人课表或考试安排。"
+                    : "可自行浏览学校门户和教务系统。手动打开课表或考试后会保存数据；点“读取”可连续获取两项。");
+            return;
+        }
+        String kind = phase == 2 ? SchoolConfig.EXAMS : SchoolConfig.TIMETABLE;
+        if (path.equals(Uri.parse(SchoolConfig.page(kind)).getPath())) {
+            showStatus("正在等待" + SchoolConfig.label(kind) + "加载。");
+        } else if (++automaticAttempts <= 3) {
+            showStatus("正在读取" + SchoolConfig.label(kind) + "…");
+            current.loadUrl(SchoolConfig.page(kind));
+        } else showStatus("请从教务系统打开" + SchoolConfig.label(kind) + "，或点“读取”重试。");
     }
 
     private void receive(WebView sourceView, String text) {
@@ -229,6 +283,7 @@ public final class LoginActivity extends Activity {
                     if (destroyed || isFinishing()) return;
                     accepting = false;
                     readButton.setEnabled(true);
+                    resetAcademicRecovery();
                     if (phase == 0) {
                         SyncScheduler.schedule(getApplicationContext());
                         setResult(RESULT_OK);
@@ -304,6 +359,7 @@ public final class LoginActivity extends Activity {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
                 try {
                     store.clearSavedLogin();
+                    fillRequest++;
                     dialog.dismiss();
                     showStatus("已清除本机记住的账号密码。");
                 } catch (IllegalStateException error) { password.setError("清除账号密码失败，请重试。"); }
@@ -314,15 +370,25 @@ public final class LoginActivity extends Activity {
     }
 
     private void fillSavedLogin(WebView view, boolean overwrite) {
-        if (view == null || destroyed || !LoginAutofill.supports(view.getUrl())) return;
+        if (view == null || destroyed) return;
+        if (!LoginAutofill.supports(view.getUrl())) {
+            if (overwrite) showStatus("账号密码已保存，当前页面无法填入。请在学校统一身份认证的“账号登录”页使用。");
+            return;
+        }
+        attemptFill(view, view.getUrl(), documentGeneration, ++fillRequest, overwrite, 0);
+    }
+
+    private void attemptFill(WebView view, String url, long generation, long request, boolean overwrite, int attempt) {
+        if (!isCurrentDocument(view, url, generation) || request != fillRequest) return;
         try {
             JSONObject saved = new AppStore(this).savedLogin();
             if (saved == null) return;
-            String url = view.getUrl();
             view.evaluateJavascript(LoginAutofill.script(this, saved.optString("username"), saved.optString("password"), overwrite), result -> {
-                if (destroyed || view != active() || !url.equals(view.getUrl())) return;
+                if (!isCurrentDocument(view, url, generation) || request != fillRequest) return;
                 if ("\"filled\"".equals(result)) showStatus("已填入记住的账号密码，请完成学校验证并点击网页中的登录按钮。");
-                else if (overwrite && "\"unavailable\"".equals(result)) showStatus("账号密码已保存。请切换到学校的账号登录页后重试，或手动输入。");
+                else if ("\"occupied\"".equals(result)) showStatus("已保留网页中现有的输入。");
+                else if (attempt < 2) view.postDelayed(() -> attemptFill(view, url, generation, request, false, attempt + 1), 350L * (attempt + 1));
+                else showStatus("当前未找到可填写的账号密码框。请切到“账号登录”，再点“账号 → 保存并填入”。");
             });
         } catch (Exception error) { showStatus("无法填入已保存的账号密码，请手动输入，或点“账号”重新保存。"); }
     }
