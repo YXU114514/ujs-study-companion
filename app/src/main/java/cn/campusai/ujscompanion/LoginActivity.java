@@ -19,7 +19,6 @@ import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -50,11 +49,9 @@ public final class LoginActivity extends Activity {
     private ProgressBar progress;
     private String script;
     private int phase; // 0: manual browsing; 1/2: explicitly requested timetable/exams reading.
-    private int automaticAttempts;
     private boolean accepting, destroyed;
-    private Button portalRetry;
+    private Button refreshPage;
     private long documentGeneration, fillRequest;
-    private boolean returnedToPortal;
     private Button readButton;
     private final int ink = Color.rgb(30, 60, 53);
 
@@ -100,9 +97,7 @@ public final class LoginActivity extends Activity {
                 showStatus("请先在学校网页完成登录，进入门户后再点“读取”。");
                 return;
             }
-            returnedToPortal = false;
             documentGeneration++;
-            automaticAttempts = 0;
             if (phase == 0) phase = 1;
             showStatus("正在读取" + SchoolConfig.label(phase == 2 ? SchoolConfig.EXAMS : SchoolConfig.TIMETABLE) + "…");
             active().loadUrl(SchoolConfig.page(phase == 2 ? SchoolConfig.EXAMS : SchoolConfig.TIMETABLE));
@@ -114,16 +109,14 @@ public final class LoginActivity extends Activity {
         status.setPadding(dp(18), dp(12), dp(18), dp(12));
         status.setText("请在学校网页中登录，登录后可自行浏览门户。点“账号”可记住密码；需要获取课表和考试时，再点“读取”。");
         layout.addView(status);
-        portalRetry = new Button(this);
-        portalRetry.setText("重新打开学校门户");
-        portalRetry.setVisibility(View.GONE);
-        portalRetry.setOnClickListener(v -> {
+        refreshPage = new Button(this);
+        refreshPage.setText("刷新此页");
+        refreshPage.setVisibility(View.GONE);
+        refreshPage.setOnClickListener(v -> {
             WebView current = active();
-            if (current == null) return;
-            portalRetry.setVisibility(View.GONE);
-            current.loadUrl(SchoolConfig.ORIGIN + "/");
+            if (current != null && AcademicLoginRecovery.isAcademicLoginUrl(current.getUrl())) current.reload();
         });
-        layout.addView(portalRetry);
+        layout.addView(refreshPage);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
         layout.addView(progress, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
@@ -174,45 +167,28 @@ public final class LoginActivity extends Activity {
         WebViewCompat.addDocumentStartJavaScript(view, script, Collections.singleton(SchoolConfig.ORIGIN));
         view.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView current, WebResourceRequest request) {
-                String url = request.getUrl().toString();
-                if (AcademicLoginRecovery.isAcademicLoginUrl(url)) {
-                    if (request.isForMainFrame()) blockAcademicLogin(current, false);
-                    return true;
+                Uri target = request.getUrl();
+                if (request.isForMainFrame() && "GET".equalsIgnoreCase(request.getMethod())) {
+                    String gateway = AcademicLoginRecovery.vpnEntryFor(target);
+                    if (gateway != null) {
+                        current.loadUrl(gateway);
+                        return true;
+                    }
                 }
-                if (current == active() && request.isForMainFrame() && request.hasGesture()
-                        && !request.isRedirect()) returnedToPortal = false;
-                return !allowNavigation(request.getUrl());
+                return !allowNavigation(target);
             }
             @Override public boolean shouldOverrideUrlLoading(WebView current, String url) {
-                // This legacy callback cannot distinguish a subframe from a top-level link.
-                return AcademicLoginRecovery.isAcademicLoginUrl(url) || !allowNavigation(Uri.parse(url));
-            }
-            @Override public WebResourceResponse shouldInterceptRequest(WebView current, WebResourceRequest request) {
-                if (AcademicLoginRecovery.isAcademicLoginUrl(request.getUrl().toString())) {
-                    return new WebResourceResponse("text/plain", "UTF-8", 204, "No Content",
-                            Collections.singletonMap("Cache-Control", "no-store"), null);
-                }
-                return null;
+                return !allowNavigation(Uri.parse(url));
             }
             @Override public void onPageStarted(WebView current, String url, android.graphics.Bitmap favicon) {
-                if (AcademicLoginRecovery.isAcademicLoginUrl(url)) {
-                    blockAcademicLogin(current, true);
-                    return;
+                if (current == active()) {
+                    documentGeneration++;
+                    refreshPage.setVisibility(View.GONE);
                 }
-                if (current == active()) documentGeneration++;
-            }
-            @Override public void onPageCommitVisible(WebView current, String url) {
-                if (destroyed || url == null || !url.equals(current.getUrl())) return;
-                if (AcademicLoginRecovery.isAcademicLoginUrl(url)) {
-                    blockAcademicLogin(current, true);
-                    return;
-                }
-                current.setAlpha(1f);
-                if (current == active()) portalRetry.setVisibility(View.GONE);
             }
             @Override public void onPageFinished(WebView current, String url) {
-                if (!isCurrentDocument(current, url, documentGeneration) || accepting
-                        || AcademicLoginRecovery.isAcademicLoginUrl(url)) return;
+                if (!isCurrentDocument(current, url, documentGeneration)) return;
+                updateRefreshAction(url);
                 onSchoolPageReady(current, url);
             }
             @Override public void onReceivedSslError(WebView current, SslErrorHandler handler, SslError error) {
@@ -234,6 +210,7 @@ public final class LoginActivity extends Activity {
             @Override public void onCloseWindow(WebView current) { closeWindow(current); }
             @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); }
         });
+        refreshPage.setVisibility(View.GONE);
         if (active() != null) active().setVisibility(View.GONE);
         windows.add(view);
         browserArea.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -245,35 +222,16 @@ public final class LoginActivity extends Activity {
                 && url.equals(view.getUrl()) && generation == documentGeneration;
     }
 
-    private void blockAcademicLogin(WebView current, boolean started) {
-        if (destroyed || isFinishing() || !windows.contains(current)) return;
-        if (started) {
-            // The main-frame start callback also covers navigations missing from shouldOverride.
-            current.setAlpha(0f);
-            current.stopLoading();
-        }
-        if (current != active()) return;
-        phase = 0;
-        automaticAttempts = 0;
-        documentGeneration++;
-        fillRequest++;
-        if (windows.size() > 1) {
-            current.setVisibility(View.INVISIBLE);
-            showStatus("已拦截教务独立登录页，返回原页面。");
-            new android.os.Handler(getMainLooper()).post(() -> {
-                if (!destroyed && windows.contains(current)) closeWindow(current);
-            });
-        } else if (!returnedToPortal) {
-            returnedToPortal = true;
-            showStatus("已拦截教务独立登录页，正在返回学校门户。");
-            current.loadUrl(SchoolConfig.ORIGIN + "/");
-        } else {
-            showStatus("已拦截教务独立登录页，可从学校门户重新进入。");
-            portalRetry.setVisibility(View.VISIBLE);
-        }
+    private void updateRefreshAction(String url) {
+        refreshPage.setVisibility(AcademicLoginRecovery.isAcademicLoginUrl(url) ? View.VISIBLE : View.GONE);
     }
 
     private void onSchoolPageReady(WebView current, String url) {
+        if (AcademicLoginRecovery.isAcademicLoginUrl(url)) {
+            phase = 0;
+            showStatus("已打开学校教务入口。若页面停在这里，可点“刷新此页”。");
+            return;
+        }
         if (LoginAutofill.supports(url)) {
             fillSavedLogin(current, false);
             return;
@@ -282,17 +240,13 @@ public final class LoginActivity extends Activity {
         String path = address.getPath() == null ? "" : address.getPath();
         if (isLogin(path) || !SchoolConfig.ORIGIN.equals(address.getScheme() + "://" + address.getHost())) return;
         if (phase == 0) {
-            showStatus(returnedToPortal ? "请从学校门户选择教务系统，再打开个人课表或考试安排。"
-                    : "可自行浏览学校门户和教务系统。手动打开课表或考试后会保存数据；点“读取”可连续获取两项。");
+            showStatus("可自行浏览学校门户和教务系统。手动打开课表或考试后会保存数据；点“读取”可连续获取两项。");
             return;
         }
         String kind = phase == 2 ? SchoolConfig.EXAMS : SchoolConfig.TIMETABLE;
         if (path.equals(Uri.parse(SchoolConfig.page(kind)).getPath())) {
             showStatus("正在等待" + SchoolConfig.label(kind) + "加载。");
-        } else if (++automaticAttempts <= 3) {
-            showStatus("正在读取" + SchoolConfig.label(kind) + "…");
-            current.loadUrl(SchoolConfig.page(kind));
-        } else showStatus("请从教务系统打开" + SchoolConfig.label(kind) + "，或点“读取”重试。");
+        } else showStatus("请按学校网页提示继续，进入教务系统后可点“读取”。");
     }
 
     private void receive(WebView sourceView, String text) {
@@ -309,6 +263,8 @@ public final class LoginActivity extends Activity {
             if (phase == 2 && !SchoolConfig.EXAMS.equals(kind)) return;
             if (phase == 1 && SchoolConfig.EXAMS.equals(kind)) return;
         } catch (Exception ignored) { return; }
+        String capturedPage = sourceView.getUrl();
+        long capturedGeneration = documentGeneration;
         accepting = true;
         readButton.setEnabled(false);
         showStatus("已读取" + SchoolConfig.label(kind) + "，正在保存并检查完整性…");
@@ -321,7 +277,13 @@ public final class LoginActivity extends Activity {
                     if (destroyed || isFinishing()) return;
                     accepting = false;
                     readButton.setEnabled(true);
-                    returnedToPortal = false;
+                    // Saving can finish after the user has followed a school link or opened a popup.
+                    if (!isCurrentDocument(sourceView, capturedPage, capturedGeneration)) {
+                        phase = 0;
+                        SyncScheduler.schedule(getApplicationContext());
+                        setResult(RESULT_OK);
+                        return;
+                    }
                     if (phase == 0) {
                         SyncScheduler.schedule(getApplicationContext());
                         setResult(RESULT_OK);
@@ -447,8 +409,7 @@ public final class LoginActivity extends Activity {
         view.destroy();
         if (active() != null) {
             active().setVisibility(View.VISIBLE);
-            if (active().getAlpha() == 0f && AcademicLoginRecovery.isAcademicLoginUrl(active().getUrl()))
-                blockAcademicLogin(active(), true);
+            updateRefreshAction(active().getUrl());
         } else if (!destroyed) finish();
     }
     private WebView active() { return windows.isEmpty() ? null : windows.get(windows.size() - 1); }

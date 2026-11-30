@@ -9,7 +9,6 @@ import android.os.Looper;
 import android.os.Message;
 import android.view.View;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
@@ -115,108 +114,216 @@ public class LoginActivityTest {
         assertEquals(1, (int) ReflectionHelpers.getField(activity, "phase"));
     }
 
-    @Test public void blocksAllThreeAcademicLoginRoutesAndReturnsToPortalOnlyOnce() {
-        finishPage(PORTAL);
-        ((Button) ReflectionHelpers.getField(activity, "readButton")).performClick();
+    @Test public void schoolHttpEntryLinksOpenTheSamePathThroughWebVpn() {
+        openSchoolPage(browser, PORTAL);
+        WebViewClient client = shadowOf(browser).getWebViewClient();
+        for (String path : new String[] {"/", "/sso/jziotlogin"}) {
+            String entry = "http://jwxt.ujs.edu.cn" + path;
+            String proxied = SchoolConfig.PROXY + path;
+            assertTrue(entry, client.shouldOverrideUrlLoading(browser, request(entry, true, "GET", true, false)));
+            assertEquals(proxied, browser.getUrl());
+            assertSchoolPageStaysOpen(browser, proxied);
+            openSchoolPage(browser, PROXIED_CAS);
+            openSchoolPage(browser, PROXIED_LOGIN);
+            openSchoolPage(browser, SchoolConfig.page(SchoolConfig.TIMETABLE));
+        }
+    }
+
+    @Test public void schoolRedirectToHttpEntryCanContinueViaWebVpn() {
+        openSchoolPage(browser, "https://jwxt.ujs.edu.cn/sso/jziotlogin");
+        WebViewClient client = shadowOf(browser).getWebViewClient();
+        String redirected = "http://jwxt.ujs.edu.cn/sso/jziotlogin";
+        assertTrue(client.shouldOverrideUrlLoading(browser, request(redirected, true, "GET", false, true)));
+        assertEquals(SchoolConfig.PROXY + "/sso/jziotlogin", browser.getUrl());
+        assertSchoolPageStaysOpen(browser, browser.getUrl());
+        openSchoolPage(browser, PROXIED_CAS);
+    }
+
+    @Test public void schoolHttpEntryRewriteIsLimitedToMainFrameGet() {
+        openSchoolPage(browser, PORTAL);
+        WebViewClient client = shadowOf(browser).getWebViewClient();
+        String entry = "http://jwxt.ujs.edu.cn/sso/jziotlogin";
         RecordingWebView recorded = (RecordingWebView) shadowOf(browser);
         int previousLoads = recorded.loadCalls;
-        WebViewClient client = recorded.getWebViewClient();
+        assertTrue(client.shouldOverrideUrlLoading(browser, request(entry, true, "POST")));
+        assertTrue(client.shouldOverrideUrlLoading(browser, request(entry, false)));
+        assertTrue(client.shouldOverrideUrlLoading(browser, request("http://jwxt.ujs.edu.cn/xtgl/login_slogin.html", true)));
+        assertTrue(client.shouldOverrideUrlLoading(browser, request("http://webvpn.ujs.edu.cn/", true)));
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(previousLoads, recorded.loadCalls);
+        assertEquals(PORTAL, browser.getUrl());
+    }
 
+    @Test public void allThreeOfficialAcademicLoginRoutesStayOpen() {
+        openSchoolPage(browser, SchoolConfig.LOGIN_URL);
+        openSchoolPage(browser, PROXIED_CAS);
         for (String login : new String[] {
                 PROXIED_LOGIN, PROXIED_LOGIN.replace("/http/", "/https/"), DIRECT_LOGIN
         }) {
-            assertTrue(login, client.shouldOverrideUrlLoading(browser, request(login, true)));
-            shadowOf(Looper.getMainLooper()).idle();
-            assertEquals(PORTAL, recorded.getLastLoadedUrl());
-            client.onPageFinished(browser, PORTAL);
-            assertEquals(previousLoads + 1, recorded.loadCalls);
+            openSchoolPage(browser, PORTAL);
+            openSchoolPage(browser, SchoolConfig.PROXY + "/");
+            openSchoolPage(browser, login);
+            openSchoolPage(browser, SchoolConfig.page(SchoolConfig.TIMETABLE));
         }
-        assertEquals(0, recorded.getReloadInvocations());
-        assertEquals(0, (int) ReflectionHelpers.getField(activity, "phase"));
     }
 
-    @Test public void blocksLegacyNavigationWithoutReplacingAnUnknownFrame() {
-        RecordingWebView recorded = (RecordingWebView) shadowOf(browser);
-        int previousLoads = recorded.loadCalls;
-        WebViewClient client = recorded.getWebViewClient();
-        assertTrue(client.shouldOverrideUrlLoading(browser, DIRECT_LOGIN + "?language=zh_CN"));
-        shadowOf(Looper.getMainLooper()).idle();
-        assertEquals(previousLoads, recorded.loadCalls);
-        assertEquals(SchoolConfig.LOGIN_URL, browser.getUrl());
-    }
-
-    @Test public void cancelsLoginInASubframeWhileKeepingTheTimetableOpen() {
-        finishPage(PORTAL);
+    @Test public void guidedReadLetsSchoolFinishItsRedirectsAndUserOpenExamsFirst() throws Exception {
+        openSchoolPage(browser, PORTAL);
         ((Button) ReflectionHelpers.getField(activity, "readButton")).performClick();
-        RecordingWebView recorded = (RecordingWebView) shadowOf(browser);
-        int previousLoads = recorded.loadCalls;
-
-        assertTrue(recorded.getWebViewClient().shouldOverrideUrlLoading(browser, request(PROXIED_LOGIN, false)));
-        shadowOf(Looper.getMainLooper()).idle();
-        assertEquals(previousLoads, recorded.loadCalls);
-        assertEquals(0, recorded.stopCalls);
-        assertEquals(View.VISIBLE, browser.getVisibility());
         assertEquals(SchoolConfig.page(SchoolConfig.TIMETABLE), browser.getUrl());
-        assertEquals(1, (int) ReflectionHelpers.getField(activity, "phase"));
+        openSchoolPage(browser, SchoolConfig.PROXY + "/");
+        openSchoolPage(browser, PROXIED_LOGIN);
+        openSchoolPage(browser, PROXIED_CAS);
+        openSchoolPage(browser, SchoolConfig.PROXY + "/sso/jziotlogin");
+        openSchoolPage(browser, SchoolConfig.page(SchoolConfig.EXAMS));
+        sendCapture(SchoolConfig.EXAMS);
+        completeSave();
+        assertEquals(Collections.singletonList(SchoolConfig.EXAMS), SyntheticCaptureEngine.acceptedKinds);
+        assertEquals(SchoolConfig.page(SchoolConfig.EXAMS), browser.getUrl());
+        assertFalse(activity.isFinishing());
     }
 
-    @Test public void loginRequestsReturnNoContentForMainFrameAndEmbeddedPost() {
-        String original = SchoolConfig.page(SchoolConfig.EXAMS);
-        finishPage(original);
+    @Test public void nativeCallbacksPassThroughLoginPostsAndFrames() {
+        openSchoolPage(browser, SchoolConfig.page(SchoolConfig.TIMETABLE));
         RecordingWebView recorded = (RecordingWebView) shadowOf(browser);
         int previousLoads = recorded.loadCalls;
         WebViewClient client = recorded.getWebViewClient();
+        String login = PROXIED_LOGIN + ";jsessionid=test?language=zh_CN";
         for (boolean mainFrame : new boolean[] {true, false}) {
-            WebResourceResponse response = client.shouldInterceptRequest(browser,
-                    request(PROXIED_LOGIN + ";jsessionid=test?language=zh_CN", mainFrame, "POST"));
-            assertNotNull(response);
-            assertEquals(204, response.getStatusCode());
-            assertNull(response.getData());
+            for (String method : new String[] {"GET", "POST"}) {
+                assertNull(client.shouldInterceptRequest(browser, request(login, mainFrame, method)));
+            }
         }
+        assertFalse(client.shouldOverrideUrlLoading(browser, request(login, false)));
+        assertFalse(client.shouldOverrideUrlLoading(browser, login));
         shadowOf(Looper.getMainLooper()).idle();
         assertEquals(previousLoads, recorded.loadCalls);
         assertEquals(0, recorded.stopCalls);
-        assertEquals(1f, browser.getAlpha(), 0f);
-        assertEquals(original, browser.getUrl());
+        assertEquals(SchoolConfig.page(SchoolConfig.TIMETABLE), browser.getUrl());
     }
 
-    @Test public void postWithNoOverrideCallbackStopsAndHidesLoginUntilPortalCommits() {
+    @Test public void mainFramePostCanCommitWhenThereWasNoOverrideCallback() {
+        String login = PROXIED_LOGIN + ";jsessionid=test?language=zh_CN";
+        browser.loadUrl(login);
+        assertSchoolPageStaysOpen(browser, login);
+    }
+
+    @Test public void onlyExplicitRefreshReloadsTheCurrentLoginPage() {
+        String login = PROXIED_LOGIN + ";jsessionid=test?language=zh_CN";
+        openSchoolPage(browser, SchoolConfig.PROXY + "/");
+        Button refresh = ReflectionHelpers.getField(activity, "refreshPage");
+        assertFalse(refresh.isShown());
+        openSchoolPage(browser, login);
+        assertSchoolPageStaysOpen(browser, login);
         RecordingWebView recorded = (RecordingWebView) shadowOf(browser);
-        WebViewClient client = recorded.getWebViewClient();
-        browser.loadUrl(PROXIED_LOGIN);
-        client.onPageStarted(browser, PROXIED_LOGIN, null);
-        assertTrue(recorded.stopCalls > 0);
-        assertEquals(0f, browser.getAlpha(), 0f);
-        shadowOf(Looper.getMainLooper()).idle();
-        assertEquals(PORTAL, recorded.getLastLoadedUrl());
+        int previousLoads = recorded.loadCalls;
         assertEquals(0, recorded.getReloadInvocations());
-
-        client.onPageCommitVisible(browser, PROXIED_LOGIN);
-        client.onPageFinished(browser, PROXIED_LOGIN);
-        assertEquals(0f, browser.getAlpha(), 0f);
-        client.onPageStarted(browser, PORTAL, null);
-        client.onPageCommitVisible(browser, PORTAL);
-        client.onPageFinished(browser, PORTAL);
-        assertEquals(1f, browser.getAlpha(), 0f);
-        assertEquals(View.VISIBLE, browser.getVisibility());
+        assertEquals("刷新此页", refresh.getText().toString());
+        assertTrue(refresh.isShown());
+        assertTrue(refresh.performClick());
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(1, recorded.getReloadInvocations());
+        assertEquals(previousLoads, recorded.loadCalls);
+        assertEquals(login, browser.getUrl());
+        assertSchoolPageStaysOpen(browser, login);
+        openSchoolPage(browser, PROXIED_CAS);
+        assertFalse(refresh.isShown());
     }
 
-    @Test public void blockedPopupClosesAndRevealsTheOriginalPage() {
-        String original = SchoolConfig.page(SchoolConfig.EXAMS);
-        finishPage(original);
+    @Test public void readButtonOnAcademicLoginExplicitlyRestartsTheQuery() {
+        openSchoolPage(browser, PROXIED_LOGIN);
+        assertTrue(((Button) ReflectionHelpers.getField(activity, "readButton")).performClick());
+        assertEquals(SchoolConfig.page(SchoolConfig.TIMETABLE), browser.getUrl());
+    }
+
+    @Test public void popupShowsAcademicLoginUntilTheSchoolClosesIt() {
+        openSchoolPage(browser, PORTAL);
+        WebView popup = openPopup();
+        openSchoolPage(popup, SchoolConfig.PROXY + "/");
+        openSchoolPage(popup, DIRECT_LOGIN);
+        assertNotEquals(View.VISIBLE, browser.getVisibility());
+        assertFalse(shadowOf(popup).wasDestroyCalled());
+        assertNotNull(popup.getParent());
+        Button refresh = ReflectionHelpers.getField(activity, "refreshPage");
+        assertTrue(refresh.isShown());
+        assertTrue(refresh.performClick());
+        assertEquals(1, shadowOf(popup).getReloadInvocations());
+        assertEquals(0, shadowOf(browser).getReloadInvocations());
+        openSchoolPage(popup, SchoolConfig.page(SchoolConfig.TIMETABLE));
+        shadowOf(popup).getWebChromeClient().onCloseWindow(popup);
+        assertTrue(shadowOf(popup).wasDestroyCalled());
+        assertEquals(PORTAL, browser.getUrl());
+        assertEquals(View.VISIBLE, browser.getVisibility());
+        assertFalse(refresh.isShown());
+        assertFalse(activity.isFinishing());
+    }
+
+    @Test public void guidedSaveFinishingOnNewDocumentLeavesSchoolNavigationAlone() throws Exception {
+        startGuidedTimetableSave();
+        String entry = SchoolConfig.PROXY + "/sso/jziotlogin";
+        openSchoolPage(browser, entry);
+        completeSave();
+        assertEquals(entry, browser.getUrl());
+        assertEquals(Collections.singletonList(SchoolConfig.TIMETABLE), SyntheticCaptureEngine.acceptedKinds);
+        assertEquals(1, RecordingScheduler.scheduleCalls);
+        assertFalse(activity.isFinishing());
+    }
+
+    @Test public void guidedSaveFinishingAfterPopupOpensLeavesNewWindowAlone() throws Exception {
+        startGuidedTimetableSave();
+        WebView popup = openPopup();
+        // A popup can become active before its first navigation callback arrives.
+        RecordingWebView recorded = (RecordingWebView) shadowOf(popup);
+        int previousLoads = recorded.loadCalls;
+        completeSave();
+        assertEquals(previousLoads, recorded.loadCalls);
+        assertEquals(SchoolConfig.page(SchoolConfig.TIMETABLE), browser.getUrl());
+        assertEquals(View.VISIBLE, popup.getVisibility());
+        assertEquals(Collections.singletonList(SchoolConfig.TIMETABLE), SyntheticCaptureEngine.acceptedKinds);
+        assertEquals(1, RecordingScheduler.scheduleCalls);
+        assertFalse(activity.isFinishing());
+    }
+
+    private void startGuidedTimetableSave() throws Exception {
+        openSchoolPage(browser, PORTAL);
+        assertTrue(((Button) ReflectionHelpers.getField(activity, "readButton")).performClick());
+        sendCapture(SchoolConfig.TIMETABLE);
+        assertEquals(1, saves.tasks.size());
+    }
+
+    private WebView openPopup() {
         WebView.WebViewTransport transport = browser.new WebViewTransport();
         Message message = new Handler(Looper.getMainLooper()).obtainMessage(0, transport);
         assertTrue(shadowOf(browser).getWebChromeClient().onCreateWindow(browser, false, true, message));
         WebView popup = transport.getWebView();
         assertNotNull(popup);
-        assertNotEquals(View.VISIBLE, browser.getVisibility());
-        assertTrue(shadowOf(popup).getWebViewClient().shouldOverrideUrlLoading(popup, request(DIRECT_LOGIN, true)));
-        shadowOf(Looper.getMainLooper()).idle();
-        assertTrue(shadowOf(popup).wasDestroyCalled());
-        assertNull(popup.getParent());
-        assertEquals(original, browser.getUrl());
-        assertEquals(View.VISIBLE, browser.getVisibility());
-        assertFalse(activity.isFinishing());
+        return popup;
+    }
+
+    private void openSchoolPage(WebView view, String url) {
+        WebViewClient client = shadowOf(view).getWebViewClient();
+        assertFalse(url, client.shouldOverrideUrlLoading(view, request(url, true)));
+        assertFalse(url, client.shouldOverrideUrlLoading(view, url));
+        view.loadUrl(url);
+        assertSchoolPageStaysOpen(view, url);
+    }
+
+    private void assertSchoolPageStaysOpen(WebView view, String url) {
+        RecordingWebView recorded = (RecordingWebView) shadowOf(view);
+        int previousLoads = recorded.loadCalls;
+        int previousReloads = recorded.getReloadInvocations();
+        WebViewClient client = recorded.getWebViewClient();
+        client.onPageStarted(view, url, null);
+        assertEquals(url, 1f, view.getAlpha(), 0f);
+        client.onPageCommitVisible(view, url);
+        client.onPageFinished(view, url);
+        shadowOf(Looper.getMainLooper()).idleFor(5, TimeUnit.SECONDS);
+        assertEquals(url, view.getUrl());
+        assertEquals(url, previousLoads, recorded.loadCalls);
+        assertEquals(url, previousReloads, recorded.getReloadInvocations());
+        assertEquals(url, 0, recorded.stopCalls);
+        assertEquals(url, View.VISIBLE, view.getVisibility());
+        assertEquals(url, 1f, view.getAlpha(), 0f);
     }
 
     @Test public void allowsSchoolAuthenticationPortalTimetableAndExams() {
@@ -236,11 +343,16 @@ public class LoginActivityTest {
     }
 
     private static WebResourceRequest request(String url, boolean mainFrame, String method) {
+        return request(url, mainFrame, method, false, "GET".equals(method));
+    }
+
+    private static WebResourceRequest request(String url, boolean mainFrame, String method,
+            boolean gesture, boolean redirect) {
         return new WebResourceRequest() {
             @Override public Uri getUrl() { return Uri.parse(url); }
             @Override public boolean isForMainFrame() { return mainFrame; }
-            @Override public boolean isRedirect() { return "GET".equals(method); }
-            @Override public boolean hasGesture() { return false; }
+            @Override public boolean isRedirect() { return redirect; }
+            @Override public boolean hasGesture() { return gesture; }
             @Override public String getMethod() { return method; }
             @Override public Map<String, String> getRequestHeaders() { return Collections.emptyMap(); }
         };
